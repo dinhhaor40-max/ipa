@@ -1,5 +1,32 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
+
+private struct DocumentPicker: UIViewControllerRepresentable {
+    let onPick: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(urls)
+        }
+    }
+}
 
 struct ContentView: View {
     var body: some View {
@@ -71,13 +98,11 @@ struct LibraryView: View {
                 } else {
                     Section("Danh sách gói") {
                         ForEach(store.filteredPackages) { pkg in
-                            PackageRow(package: pkg) {
-                                store.toggle(pkg)
-                            }
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                selectedPackage = pkg
-                            }
+                            PackageRow(
+                                package: pkg,
+                                onSelect: { selectedPackage = pkg },
+                                onToggle: { store.toggle(pkg) }
+                            )
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
                                     store.delete(pkg)
@@ -94,16 +119,14 @@ struct LibraryView: View {
             .refreshable {
                 store.reload()
             }
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [Self.patchType, .data],
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
+            .sheet(isPresented: $showImporter) {
+                DocumentPicker { urls in
+                    showImporter = false
                     for url in urls {
                         store.importFile(from: url)
                     }
                 }
+                .ignoresSafeArea()
             }
             .sheet(item: $selectedPackage) { pkg in
                 PackageDetailSheet(package: pkg)
@@ -122,23 +145,29 @@ struct LibraryView: View {
 
 private struct PackageRow: View {
     let package: PatchPackage
+    let onSelect: () -> Void
     let onToggle: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: package.isEnabled ? "checkmark.seal.fill" : "doc.zipper")
-                .font(.title3)
-                .foregroundStyle(package.isEnabled ? .cyan : .secondary)
+            Button(action: onSelect) {
+                HStack(spacing: 12) {
+                    Image(systemName: package.isEnabled ? "checkmark.seal.fill" : "doc.zipper")
+                        .font(.title3)
+                        .foregroundStyle(package.isEnabled ? .cyan : .secondary)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(package.displayName)
-                    .font(.body.weight(.medium))
-                Text("\(package.author) · \(package.ruleCount) tệp · \(ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(package.displayName)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text("\(package.author) · \(package.ruleCount) tệp · \(ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
             }
-
-            Spacer()
+            .buttonStyle(.plain)
 
             Toggle("", isOn: Binding(
                 get: { package.isEnabled },
