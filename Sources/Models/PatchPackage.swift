@@ -330,23 +330,38 @@ final class PatchLibraryStore: ObservableObject {
             try fm.createDirectory(at: pkgBackupDir, withIntermediateDirectories: true)
         }
 
-        let grouped = Dictionary(grouping: project.rules, by: \.bundleID)
         var manifest: [BackupManifestEntry] = []
+        var applied = 0
 
-        for (bundleID, rules) in grouped {
-            let appliedRows = try AirLiftService.shared.applyRules(
-                bundleID: bundleID,
-                rules: rules,
-                backupDir: pkgBackupDir
-            )
-            for row in appliedRows {
-                manifest.append(BackupManifestEntry(
-                    ruleID: row.ruleID,
-                    bundleID: bundleID,
-                    relativePath: row.relativePath,
-                    originalExisted: row.originalExisted
-                ))
+        for rule in project.rules {
+            let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
+            guard let rootPath = info.path else {
+                throw NSError(domain: "PatchManager3105", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Không mở được container \(rule.bundleID): \(info.statusText)"
+                ])
             }
+
+            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
+            let parentDir = targetURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+
+            let backupFile = pkgBackupDir.appendingPathComponent(rule.id)
+            let existed = fm.fileExists(atPath: targetURL.path)
+            if existed && !fm.fileExists(atPath: backupFile.path) {
+                try? fm.copyItem(at: targetURL, to: backupFile)
+            }
+
+            manifest.append(BackupManifestEntry(
+                ruleID: rule.id,
+                bundleID: rule.bundleID,
+                relativePath: rule.relativePath,
+                originalExisted: existed
+            ))
+
+            try writeDirect(data: rule.replacementData, to: targetURL)
+            applied += 1
         }
 
         let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
@@ -354,7 +369,35 @@ final class PatchLibraryStore: ObservableObject {
             let data = try JSONEncoder().encode(manifest)
             try data.write(to: manifestURL, options: .atomic)
         }
-        return manifest.count
+        return applied
+    }
+
+    private func writeDirect(data: Data, to url: URL) throws {
+        do {
+            try data.write(to: url, options: [])
+        } catch {
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+            guard fd >= 0 else {
+                let err = String(cString: strerror(errno))
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                    NSLocalizedDescriptionKey: "Không ghi được \(url.lastPathComponent): \(err) (errno=\(errno))"
+                ])
+            }
+            defer { close(fd) }
+            try data.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                var written = 0
+                while written < data.count {
+                    let n = Darwin.write(fd, base.advanced(by: written), data.count - written)
+                    if n <= 0 {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
+                            NSLocalizedDescriptionKey: "Ghi lỗi \(url.lastPathComponent): errno=\(errno)"
+                        ])
+                    }
+                    written += n
+                }
+            }
+        }
     }
 
     private func restore(package: PatchPackage) throws -> Int {
@@ -366,15 +409,21 @@ final class PatchLibraryStore: ObservableObject {
             return 0
         }
 
-        let grouped = Dictionary(grouping: manifest, by: \.bundleID)
         var restored = 0
-        for (bundleID, entries) in grouped {
-            let rows = entries.map { ($0.ruleID, $0.relativePath, $0.originalExisted) }
-            restored += try AirLiftService.shared.restoreRules(
-                bundleID: bundleID,
-                entries: rows,
-                backupDir: pkgBackupDir
-            )
+        for entry in manifest {
+            let info = ContainerBridge.shared.resolveContainer(bundleID: entry.bundleID)
+            guard let rootPath = info.path else { continue }
+            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(entry.relativePath)
+            let backupFile = pkgBackupDir.appendingPathComponent(entry.ruleID)
+
+            if entry.originalExisted, fm.fileExists(atPath: backupFile.path),
+               let orig = try? Data(contentsOf: backupFile) {
+                try writeDirect(data: orig, to: targetURL)
+                restored += 1
+            } else if !entry.originalExisted, fm.fileExists(atPath: targetURL.path) {
+                try fm.removeItem(at: targetURL)
+                restored += 1
+            }
         }
         try? fm.removeItem(at: pkgBackupDir)
         return restored
