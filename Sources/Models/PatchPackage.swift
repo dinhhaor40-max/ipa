@@ -330,38 +330,23 @@ final class PatchLibraryStore: ObservableObject {
             try fm.createDirectory(at: pkgBackupDir, withIntermediateDirectories: true)
         }
 
+        let grouped = Dictionary(grouping: project.rules, by: \.bundleID)
         var manifest: [BackupManifestEntry] = []
-        var applied = 0
 
-        for rule in project.rules {
-            let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
-            guard let rootPath = info.path else {
-                throw NSError(domain: "PatchManager3105", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Không mở được container \(rule.bundleID): \(info.statusText)"
-                ])
+        for (bundleID, rules) in grouped {
+            let appliedRows = try AirLiftService.shared.applyRules(
+                bundleID: bundleID,
+                rules: rules,
+                backupDir: pkgBackupDir
+            )
+            for row in appliedRows {
+                manifest.append(BackupManifestEntry(
+                    ruleID: row.ruleID,
+                    bundleID: bundleID,
+                    relativePath: row.relativePath,
+                    originalExisted: row.originalExisted
+                ))
             }
-
-            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
-            let parentDir = targetURL.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parentDir.path) {
-                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            }
-
-            let backupFile = pkgBackupDir.appendingPathComponent(rule.id)
-            let existed = fm.fileExists(atPath: targetURL.path)
-            if existed && !fm.fileExists(atPath: backupFile.path) {
-                try fm.copyItem(at: targetURL, to: backupFile)
-            }
-
-            manifest.append(BackupManifestEntry(
-                ruleID: rule.id,
-                bundleID: rule.bundleID,
-                relativePath: rule.relativePath,
-                originalExisted: existed
-            ))
-
-            try rule.replacementData.write(to: targetURL, options: .atomic)
-            applied += 1
         }
 
         let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
@@ -369,7 +354,7 @@ final class PatchLibraryStore: ObservableObject {
             let data = try JSONEncoder().encode(manifest)
             try data.write(to: manifestURL, options: .atomic)
         }
-        return applied
+        return manifest.count
     }
 
     private func restore(package: PatchPackage) throws -> Int {
@@ -381,23 +366,15 @@ final class PatchLibraryStore: ObservableObject {
             return 0
         }
 
+        let grouped = Dictionary(grouping: manifest, by: \.bundleID)
         var restored = 0
-        for entry in manifest {
-            let info = ContainerBridge.shared.resolveContainer(bundleID: entry.bundleID)
-            guard let rootPath = info.path else { continue }
-            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(entry.relativePath)
-            let backupFile = pkgBackupDir.appendingPathComponent(entry.ruleID)
-
-            if entry.originalExisted, fm.fileExists(atPath: backupFile.path) {
-                if fm.fileExists(atPath: targetURL.path) {
-                    try fm.removeItem(at: targetURL)
-                }
-                try fm.copyItem(at: backupFile, to: targetURL)
-                restored += 1
-            } else if !entry.originalExisted, fm.fileExists(atPath: targetURL.path) {
-                try fm.removeItem(at: targetURL)
-                restored += 1
-            }
+        for (bundleID, entries) in grouped {
+            let rows = entries.map { ($0.ruleID, $0.relativePath, $0.originalExisted) }
+            restored += try AirLiftService.shared.restoreRules(
+                bundleID: bundleID,
+                entries: rows,
+                backupDir: pkgBackupDir
+            )
         }
         try? fm.removeItem(at: pkgBackupDir)
         return restored
