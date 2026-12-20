@@ -1,0 +1,246 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    var body: some View {
+        TabView {
+            LibraryView()
+                .tabItem {
+                    Label("Thư viện", systemImage: "shippingbox.fill")
+                }
+
+            TargetsView()
+                .tabItem {
+                    Label("Ứng dụng", systemImage: "app.badge.checkmark")
+                }
+
+            UtilitiesView()
+                .tabItem {
+                    Label("Tiện ích", systemImage: "wrench.and.screwdriver.fill")
+                }
+        }
+        .tint(.cyan)
+    }
+}
+
+struct LibraryView: View {
+    @EnvironmentObject private var store: PatchLibraryStore
+    @State private var showImporter = false
+    @State private var selectedPackage: PatchPackage?
+
+    private static let patchType = UTType(filenameExtension: "3105") ?? .data
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("THƯ VIỆN CỦA TÔI")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(store.packages.count) GÓI · \(store.enabledCount) đang bật")
+                                .font(.headline)
+                        }
+                        Spacer()
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label("Nhập .3105", systemImage: "plus.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                if store.filteredPackages.isEmpty {
+                    ContentUnavailableView(
+                        "Chưa có gói .3105",
+                        systemImage: "tray",
+                        description: Text("Bấm \"Nhập .3105\" hoặc chép file vào thư mục Documents/Patches qua Files/USB.")
+                    )
+                } else {
+                    Section("Danh sách gói") {
+                        ForEach(store.filteredPackages) { pkg in
+                            PackageRow(package: pkg) {
+                                store.toggle(pkg)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selectedPackage = pkg
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    store.delete(pkg)
+                                } label: {
+                                    Label("Xóa", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Patch Manager 3105")
+            .searchable(text: $store.searchText, prompt: "Tìm mod theo tên...")
+            .refreshable {
+                store.reload()
+            }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [Self.patchType, .data],
+                allowsMultipleSelection: true
+            ) { result in
+                if case .success(let urls) = result {
+                    for url in urls {
+                        store.importFile(from: url)
+                    }
+                }
+            }
+            .sheet(item: $selectedPackage) { pkg in
+                PackageDetailSheet(package: pkg)
+            }
+            .alert("Thông báo", isPresented: Binding(
+                get: { store.statusMessage != nil },
+                set: { if !$0 { store.statusMessage = nil } }
+            )) {
+                Button("Đóng", role: .cancel) {}
+            } message: {
+                Text(store.statusMessage ?? "")
+            }
+        }
+    }
+}
+
+private struct PackageRow: View {
+    let package: PatchPackage
+    let onToggle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: package.isEnabled ? "checkmark.seal.fill" : "doc.zipper")
+                .font(.title3)
+                .foregroundStyle(package.isEnabled ? .cyan : .secondary)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(package.fileName)
+                    .font(.body.weight(.medium))
+                Text("v\(package.schemaVersion) · \(ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file)) · \(package.shortFingerprint)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { package.isEnabled },
+                set: { _ in onToggle() }
+            ))
+            .labelsHidden()
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct PackageDetailSheet: View {
+    let package: PatchPackage
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                LabeledContent("Tên gói", value: package.fileName)
+                LabeledContent("Package ID", value: package.packageID)
+                LabeledContent("Schema Version", value: "\(package.schemaVersion)")
+                LabeledContent("Mật khẩu", value: package.isPasswordProtected ? "Có" : "Không")
+                LabeledContent("Kích thước tệp", value: ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))
+                LabeledContent("Payload mã hoá", value: ByteCountFormatter.string(fromByteCount: Int64(package.encryptedPayloadSize), countStyle: .file))
+                LabeledContent("Key Fingerprint", value: package.shortFingerprint)
+                LabeledContent("Đường dẫn", value: package.fileURL.lastPathComponent)
+            }
+            .navigationTitle("Chi tiết gói")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct TargetsView: View {
+    private let knownTargets = [
+        ("Free Fire VN", "com.garena.ffvn"),
+        ("Free Fire Thường", "com.dts.freefireth"),
+        ("Free Fire MAX", "com.dts.freefiremax")
+    ]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Ứng dụng mục tiêu") {
+                    ForEach(knownTargets, id: \.1) { name, bundleID in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(name).font(.body.weight(.medium))
+                                Text(bundleID).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(canOpenScheme(bundleID) ? "Đã nhận diện" : "Sandbox giới hạn")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.secondary.opacity(0.2), in: Capsule())
+                        }
+                    }
+                }
+
+                Section("Ghi chú quyền container") {
+                    Text("Trên iOS chưa jailbreak, app ký bằng chứng chỉ thường bị giới hạn trong sandbox riêng và không thể ghi trực tiếp sang container của ứng dụng khác nếu thiếu entitlement/cơ chế cấp sandbox token ở tầng hệ thống.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Ứng dụng mục tiêu")
+        }
+    }
+
+    private func canOpenScheme(_ bundleID: String) -> Bool {
+        FileManager.default.fileExists(atPath: "/var/containers/Data/Application") && !bundleID.isEmpty
+    }
+}
+
+struct UtilitiesView: View {
+    @EnvironmentObject private var store: PatchLibraryStore
+    @State private var cacheResult: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Bộ nhớ & Thư mục") {
+                    LabeledContent("Thư mục gói", value: "Documents/Patches")
+                    LabeledContent("Số gói hợp lệ", value: "\(store.packages.count)")
+                    Button {
+                        cacheResult = store.clearCache()
+                    } label: {
+                        Label("Dọn bộ nhớ đệm", systemImage: "trash.circle")
+                    }
+                }
+
+                Section("Thông tin bản dựng") {
+                    LabeledContent("Phiên bản", value: "1.0.0 (Clean-Room)")
+                    LabeledContent("Xác thực Key", value: "Không yêu cầu")
+                }
+            }
+            .navigationTitle("Tiện ích")
+            .alert("Dọn dẹp", isPresented: Binding(
+                get: { cacheResult != nil },
+                set: { if !$0 { cacheResult = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(cacheResult ?? "")
+            }
+        }
+    }
+}
