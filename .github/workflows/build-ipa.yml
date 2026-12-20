@@ -14,22 +14,6 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Add iOS Rust target
-        run: rustup target add aarch64-apple-ios
-
-      - name: Build idevice_ffi static library
-        run: |
-          git clone --depth 1 https://github.com/jkcoxson/idevice.git /tmp/idevice
-          IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo build \
-            --manifest-path /tmp/idevice/ffi/Cargo.toml \
-            --target aarch64-apple-ios \
-            --release \
-            --no-default-features \
-            --features "aws-lc,afc,house_arrest,rsd,xpc,remote_pairing,tunnel_tcp_stack,pair"
-          mkdir -p Vendor
-          cp /tmp/idevice/target/aarch64-apple-ios/release/libidevice_ffi.a Vendor/
-          cp /tmp/idevice/ffi/idevice.h Vendor/
-
       - name: Generate Xcode Project
         run: xcodegen generate
 
