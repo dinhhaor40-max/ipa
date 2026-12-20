@@ -23,12 +23,26 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo build \
             --manifest-path /tmp/idevice/ffi/Cargo.toml \
             --target aarch64-apple-ios \
-            --release \
-            --no-default-features \
-            --features "aws-lc,afc,house_arrest,rsd,xpc,remote_pairing,tunnel_tcp_stack,pair"
+            --release
           mkdir -p Vendor
           cp /tmp/idevice/target/aarch64-apple-ios/release/libidevice_ffi.a Vendor/
           cp /tmp/idevice/ffi/idevice.h Vendor/
+
+      - name: Generate Assets.xcassets AppIcon
+        run: |
+          python3 - << 'EOF'
+          import os, json, zlib, struct
+          base = "Resources/Assets.xcassets"
+          os.makedirs(f"{base}/AppIcon.appiconset", exist_ok=True)
+          json.dump({"info": {"author": "xcode", "version": 1}}, open(f"{base}/Contents.json", "w"))
+          json.dump({"images": [{"filename": "AppIcon.png", "idiom": "universal", "platform": "ios", "size": "1024x1024"}], "info": {"author": "xcode", "version": 1}}, open(f"{base}/AppIcon.appiconset/Contents.json", "w"))
+          w, h = 1024, 1024
+          row = b"\x00" + b"\x0c\x10\x1a\xff" * w
+          raw = row * h
+          def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+          open(f"{base}/AppIcon.appiconset/AppIcon.png", "wb").write(png)
+          EOF
 
       - name: Generate Xcode Project
         run: xcodegen generate
