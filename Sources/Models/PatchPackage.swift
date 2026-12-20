@@ -214,7 +214,7 @@ final class PatchLibraryStore: ObservableObject {
     @Published var statusMessage: String?
 
     private let fm = FileManager.default
-    private let enabledKey = "pm3105.enabledPackageIDs"
+    private let enabledKey = "pm3105.appliedPackages.v2"
 
     var patchesDirectory: URL {
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -261,7 +261,11 @@ final class PatchLibraryStore: ObservableObject {
 
         var loaded: [PatchPackage] = []
         for url in urls where url.pathExtension.lowercased() == "3105" {
-            if let pkg = try? PatchParser.parse(url: url, isEnabled: enabledIDs.contains(url.lastPathComponent)) {
+            if var pkg = try? PatchParser.parse(url: url, isEnabled: false) {
+                let manifestURL = backupsDirectory
+                    .appendingPathComponent(pkg.packageID, isDirectory: true)
+                    .appendingPathComponent("manifest.json")
+                pkg.isEnabled = enabledIDs.contains(url.lastPathComponent) && fm.fileExists(atPath: manifestURL.path)
                 loaded.append(pkg)
             }
         }
