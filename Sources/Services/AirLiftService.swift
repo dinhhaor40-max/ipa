@@ -69,14 +69,14 @@ final class AirLiftService: ObservableObject {
         rp_pairing_file_free(handle)
 
         if fm.fileExists(atPath: pairingFileURL.path) {
-            try fm.removeItem(atPath: pairingFileURL)
+            try fm.removeItem(at: pairingFileURL)
         }
         try data.write(to: pairingFileURL, options: .atomic)
         refreshPairingStatus()
     }
 
     func removePairingFile() {
-        try? fm.removeItem(atPath: pairingFileURL)
+        try? fm.removeItem(at: pairingFileURL)
         refreshPairingStatus()
     }
 
@@ -228,11 +228,11 @@ final class AirLiftService: ObservableObject {
                     let errOpen = remotePath.withCString { afc_file_open(afc, $0, AfcRdOnly, &fileHandle) }
                     if errOpen == nil, let fh = fileHandle {
                         var dataPtr: UnsafeMutablePointer<UInt8>?
-                        var dataLen: UInt = 0
+                        var dataLen: Int = 0
                         let errRead = afc_file_read_entire(fh, &dataPtr, &dataLen)
                         _ = afc_file_close(fh)
                         if errRead == nil, let ptr = dataPtr {
-                            let orig = Data(bytes: ptr, count: Int(dataLen))
+                            let orig = Data(bytes: ptr, count: dataLen)
                             afc_file_read_data_free(ptr, dataLen)
                             try orig.write(to: backupFile, options: .atomic)
                             existed = true
@@ -269,7 +269,7 @@ final class AirLiftService: ObservableObject {
 
                 let errWrite = rule.replacementData.withUnsafeBytes { buf -> UnsafeMutablePointer<IdeviceFfiError>? in
                     guard let base = buf.bindMemory(to: UInt8.self).baseAddress else { return nil }
-                    return afc_file_write(wh, base, UInt(rule.replacementData.count))
+                    return afc_file_write(wh, base, rule.replacementData.count)
                 }
                 _ = afc_file_close(wh)
                 if let errWrite {
@@ -302,7 +302,7 @@ final class AirLiftService: ObservableObject {
                     if let wh = writeHandle {
                         let ew = orig.withUnsafeBytes { buf -> UnsafeMutablePointer<IdeviceFfiError>? in
                             guard let base = buf.bindMemory(to: UInt8.self).baseAddress else { return nil }
-                            return afc_file_write(wh, base, UInt(orig.count))
+                            return afc_file_write(wh, base, orig.count)
                         }
                         _ = afc_file_close(wh)
                         if let ew {
