@@ -10,20 +10,14 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: Sources
+        excludes:
+          - Bridging-Header.h
+          - Services/AirLiftService.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.apple.mobile.MobileHouseArrest
         INFOPLIST_FILE: Resources/Info.plist
         SWIFT_VERSION: "5.9"
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging-Header.h
-        HEADER_SEARCH_PATHS:
-          - $(SRCROOT)/Vendor
-        LIBRARY_SEARCH_PATHS:
-          - $(SRCROOT)/Vendor
-        OTHER_LDFLAGS:
-          - -lidevice_ffi
-          - -lc++
-          - -lresolv
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
