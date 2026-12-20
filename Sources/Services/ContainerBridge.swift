@@ -121,41 +121,30 @@ final class ContainerBridge {
             )
         }
 
-        // Strategy 1: exact 3105 sequence: xpc_string_create + flags(0x100000000) + set_part(0)
-        if let query = fnCreate() {
-            fnSetClass(query, 2)
-            if let xpcStr = bundleID.withCString({ fnXpcString($0) }) {
-                fnSetIdentifiers(query, xpcStr)
-                fnXpcRelease?(xpcStr)
-            }
-            fnSetFlags(query, 0x100000000)
-            fnSetPart?(query, 0)
-
-            if let obj = fnGetSingle(query) {
-                let res = buildResult(source: "S1", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
-                fnObjFree(obj)
-                fnQueryFree(query)
-                if res.path != nil { return res }
-                if let s2 = tryIterate(bundleID: bundleID, fnCreate: fnCreate, fnSetClass: fnSetClass, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume), s2.path != nil {
-                    return s2
+        // Try flags in order: 0x8000000000 (rw), 0x900000000 (MHA-C2), 0x100000000
+        for flag in [UInt64(0x8000000000), UInt64(0x900000000), UInt64(0x100000000)] {
+            if let query = fnCreate() {
+                fnSetClass(query, 2)
+                if let xpcStr = bundleID.withCString({ fnXpcString($0) }) {
+                    fnSetIdentifiers(query, xpcStr)
+                    fnXpcRelease?(xpcStr)
                 }
-                return res
-            } else {
-                let err1 = formatError(query)
-                fnQueryFree(query)
+                fnSetFlags(query, flag)
+                fnSetPart?(query, 0)
 
-                if let s2 = tryIterate(bundleID: bundleID, fnCreate: fnCreate, fnSetClass: fnSetClass, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume) {
-                    return s2
+                if let obj = fnGetSingle(query) {
+                    let res = buildResult(source: "S1", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                    fnObjFree(obj)
+                    fnQueryFree(query)
+                    if res.path != nil { return res }
+                } else {
+                    fnQueryFree(query)
                 }
-
-                return ResolvedContainerInfo(
-                    bundleID: bundleID,
-                    path: nil,
-                    hasSandboxToken: false,
-                    statusText: "Từ chối: \(err1)",
-                    documentsItems: []
-                )
             }
+        }
+
+        if let s2 = tryIterate(bundleID: bundleID, fnCreate: fnCreate, fnSetClass: fnSetClass, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume) {
+            return s2
         }
 
         return ResolvedContainerInfo(
