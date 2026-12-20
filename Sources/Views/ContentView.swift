@@ -324,10 +324,23 @@ struct TargetsView: View {
                             if info.documentsItems.isEmpty {
                                 Text("Trống hoặc chưa có quyền đọc.")
                                     .foregroundStyle(.secondary)
-                            } else {
+                            } else if let rootPath = info.path {
+                                let docsPath = (rootPath as NSString).appendingPathComponent("Documents")
                                 ForEach(info.documentsItems, id: \.self) { item in
-                                    Text(item)
-                                        .font(.caption)
+                                    let childPath = (docsPath as NSString).appendingPathComponent(item)
+                                    var isDir: ObjCBool = false
+                                    let exists = FileManager.default.fileExists(atPath: childPath, isDirectory: &isDir)
+                                    if exists && isDir.boolValue {
+                                        NavigationLink {
+                                            ContainerDirectoryView(title: item, directoryPath: childPath)
+                                        } label: {
+                                            Label(item, systemImage: "folder.fill")
+                                                .font(.caption)
+                                        }
+                                    } else {
+                                        Label(item, systemImage: "doc")
+                                            .font(.caption)
+                                    }
                                 }
                             }
                         }
@@ -340,6 +353,56 @@ struct TargetsView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+struct ContainerDirectoryView: View {
+    let title: String
+    let directoryPath: String
+    @State private var entries: [(name: String, path: String, isDir: Bool, size: Int64)] = []
+
+    var body: some View {
+        List {
+            if entries.isEmpty {
+                Text("Thư mục trống hoặc không có quyền đọc.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(entries, id: \.path) { entry in
+                    if entry.isDir {
+                        NavigationLink {
+                            ContainerDirectoryView(title: entry.name, directoryPath: entry.path)
+                        } label: {
+                            Label(entry.name, systemImage: "folder.fill")
+                                .font(.caption)
+                        }
+                    } else {
+                        HStack {
+                            Label(entry.name, systemImage: "doc")
+                                .font(.caption)
+                            Spacer()
+                            Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+        .onAppear { load() }
+    }
+
+    private func load() {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: directoryPath)) ?? []
+        entries = names.sorted().map { name in
+            let full = (directoryPath as NSString).appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            _ = fm.fileExists(atPath: full, isDirectory: &isDir)
+            let attrs = try? fm.attributesOfItem(atPath: full)
+            let sz = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            return (name, full, isDir.boolValue, sz)
         }
     }
 }
