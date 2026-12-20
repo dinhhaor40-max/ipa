@@ -11,11 +11,11 @@ enum AirLiftError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .pairingMissing:
-            return "Ch\u01b0a c\u00f3 file RPPairing. H\u00e3y nh\u1eadp file pairing ho\u1eb7c gh\u00e9p \u0111\u00f4i Wi-Fi trong tab Ti\u1ec7n \u00edch."
+            return "Chưa có file RPPairing. Hãy nhập file pairing hoặc ghép đôi Wi-Fi trong tab Tiện ích."
         case .pairingInvalid(let msg):
-            return "File RPPairing kh\u00f4ng h\u1ee3p l\u1ec7: \(msg)"
+            return "File RPPairing không hợp lệ: \(msg)"
         case .endpointNotFound:
-            return "Kh\u00f4ng t\u00ecm th\u1ea5y d\u1ecbch v\u1ee5 _remotepairing-pairable-host._tcp tr\u00ean m\u00e1y (h\u00e3y b\u1eadt Developer Mode & Wi-Fi)."
+            return "Không tìm thấy dịch vụ _remotepairing-pairable-host._tcp trên máy (hãy bật Developer Mode & Wi-Fi)."
         case .ffi(let msg):
             return msg
         }
@@ -64,7 +64,7 @@ final class AirLiftService: ObservableObject {
             throw AirLiftError.pairingInvalid(msg)
         }
         guard let handle else {
-            throw AirLiftError.pairingInvalid("Handle r\u1ed7ng")
+            throw AirLiftError.pairingInvalid("Handle rỗng")
         }
         rp_pairing_file_free(handle)
 
@@ -181,10 +181,10 @@ final class AirLiftService: ObservableObject {
         if let errTunnel {
             let msg = ffiMessage(errTunnel)
             idevice_error_free(errTunnel)
-            throw AirLiftError.ffi("Tunnel l\u1ed7i: \(msg)")
+            throw AirLiftError.ffi("Tunnel lỗi: \(msg)")
         }
         guard let adapter, let handshake else {
-            throw AirLiftError.ffi("Kh\u00f4ng t\u1ea1o \u0111\u01b0\u1ee3c tunnel RPPairing")
+            throw AirLiftError.ffi("Không tạo được tunnel RPPairing")
         }
         defer {
             rsd_handshake_free(handshake)
@@ -195,9 +195,9 @@ final class AirLiftService: ObservableObject {
         if let errHA = house_arrest_client_connect_rsd(adapter, handshake, &haClient) {
             let msg = ffiMessage(errHA)
             idevice_error_free(errHA)
-            throw AirLiftError.ffi("HouseArrest connect l\u1ed7i: \(msg)")
+            throw AirLiftError.ffi("HouseArrest connect lỗi: \(msg)")
         }
-        guard let haClient else { throw AirLiftError.ffi("HouseArrest handle r\u1ed7ng") }
+        guard let haClient else { throw AirLiftError.ffi("HouseArrest handle rỗng") }
         defer { house_arrest_client_free(haClient) }
 
         var afcClient: OpaquePointer?
@@ -207,9 +207,9 @@ final class AirLiftService: ObservableObject {
         if let errVend {
             let msg = ffiMessage(errVend)
             idevice_error_free(errVend)
-            throw AirLiftError.ffi("Vend container \(bundleID) l\u1ed7i: \(msg)")
+            throw AirLiftError.ffi("Vend container \(bundleID) lỗi: \(msg)")
         }
-        guard let afcClient else { throw AirLiftError.ffi("AFC handle r\u1ed7ng") }
+        guard let afcClient else { throw AirLiftError.ffi("AFC handle rỗng") }
         defer { afc_client_free(afcClient) }
 
         return try body(afcClient)
@@ -261,10 +261,10 @@ final class AirLiftService: ObservableObject {
                 if let errWOpen {
                     let msg = ffiMessage(errWOpen)
                     idevice_error_free(errWOpen)
-                    throw AirLiftError.ffi("M\u1edf ghi \(remotePath) l\u1ed7i: \(msg)")
+                    throw AirLiftError.ffi("Mở ghi \(remotePath) lỗi: \(msg)")
                 }
                 guard let wh = writeHandle else {
-                    throw AirLiftError.ffi("Write handle r\u1ed7ng cho \(remotePath)")
+                    throw AirLiftError.ffi("Write handle rỗng cho \(remotePath)")
                 }
 
                 let errWrite = rule.replacementData.withUnsafeBytes { buf -> UnsafeMutablePointer<IdeviceFfiError>? in
@@ -275,7 +275,7 @@ final class AirLiftService: ObservableObject {
                 if let errWrite {
                     let msg = ffiMessage(errWrite)
                     idevice_error_free(errWrite)
-                    throw AirLiftError.ffi("Ghi \(remotePath) l\u1ed7i: \(msg)")
+                    throw AirLiftError.ffi("Ghi \(remotePath) lỗi: \(msg)")
                 }
 
                 results.append((rule.id, remotePath, existed))
@@ -297,7 +297,7 @@ final class AirLiftService: ObservableObject {
                     if let e = remotePath.withCString({ afc_file_open(afc, $0, AfcWrOnly, &writeHandle) }) {
                         let msg = ffiMessage(e)
                         idevice_error_free(e)
-                        throw AirLiftError.ffi("Kh\u00f4i ph\u1ee5c \(remotePath) l\u1ed7i: \(msg)")
+                        throw AirLiftError.ffi("Khôi phục \(remotePath) lỗi: \(msg)")
                     }
                     if let wh = writeHandle {
                         let ew = orig.withUnsafeBytes { buf -> UnsafeMutablePointer<IdeviceFfiError>? in
@@ -308,7 +308,7 @@ final class AirLiftService: ObservableObject {
                         if let ew {
                             let msg = ffiMessage(ew)
                             idevice_error_free(ew)
-                            throw AirLiftError.ffi("Ghi kh\u00f4i ph\u1ee5c \(remotePath) l\u1ed7i: \(msg)")
+                            throw AirLiftError.ffi("Ghi khôi phục \(remotePath) lỗi: \(msg)")
                         }
                         count += 1
                     }
