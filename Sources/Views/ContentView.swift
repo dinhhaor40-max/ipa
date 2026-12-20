@@ -346,34 +346,68 @@ struct TargetsView: View {
 
 struct UtilitiesView: View {
     @EnvironmentObject private var store: PatchLibraryStore
-    @State private var cacheResult: String?
+    @ObservedObject private var airLift = AirLiftService.shared
+    @State private var alertMessage: String?
+    @State private var showPairingPicker = false
 
     var body: some View {
         NavigationStack {
             List {
+                Section("AirLift / RPPairing (Ghi file iOS 27)") {
+                    LabeledContent("Trạng thái Pairing", value: airLift.hasPairingFile ? "Sẵn sàng" : "Chưa có")
+                    Button {
+                        showPairingPicker = true
+                    } label: {
+                        Label("Nhập file RPPairing (.plist)", systemImage: "key.icloud")
+                    }
+                    if airLift.hasPairingFile {
+                        Button(role: .destructive) {
+                            airLift.removePairingFile()
+                        } label: {
+                            Label("Xoá file Pairing", systemImage: "trash")
+                        }
+                    }
+                }
+
                 Section("Bộ nhớ & Thư mục") {
                     LabeledContent("Thư mục gói", value: "Documents/Patches")
                     LabeledContent("Số gói hợp lệ", value: "\(store.packages.count)")
                     Button {
-                        cacheResult = store.clearCache()
+                        alertMessage = store.clearCache()
                     } label: {
                         Label("Dọn bộ nhớ đệm", systemImage: "trash.circle")
                     }
                 }
 
                 Section("Thông tin bản dựng") {
-                    LabeledContent("Phiên bản", value: "1.1.0 (MHA-C2 Direct)")
+                    LabeledContent("Phiên bản", value: "2.0.0 (idevice_ffi)")
                     LabeledContent("Xác thực Key", value: "Không yêu cầu")
                 }
             }
             .navigationTitle("Tiện ích")
-            .alert("Dọn dẹp", isPresented: Binding(
-                get: { cacheResult != nil },
-                set: { if !$0 { cacheResult = nil } }
+            .onAppear {
+                airLift.refreshPairingStatus()
+            }
+            .sheet(isPresented: $showPairingPicker) {
+                DocumentPicker { urls in
+                    showPairingPicker = false
+                    guard let first = urls.first else { return }
+                    do {
+                        try airLift.importPairingFile(from: first)
+                        alertMessage = "Đã nhập RPPairing thành công."
+                    } catch {
+                        alertMessage = error.localizedDescription
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            .alert("Thông báo", isPresented: Binding(
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
             )) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(cacheResult ?? "")
+                Text(alertMessage ?? "")
             }
         }
     }
