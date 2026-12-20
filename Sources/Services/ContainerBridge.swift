@@ -25,10 +25,13 @@ final class ContainerBridge {
     private typealias FnErrGetErrno = @convention(c) (UnsafeMutableRawPointer) -> Int32
     private typealias FnObjGetId = @convention(c) (UnsafeMutableRawPointer) -> UnsafePointer<CChar>?
     private typealias FnObjGetPath = @convention(c) (UnsafeMutableRawPointer) -> UnsafePointer<CChar>?
+    private typealias FnObjActivate = @convention(c) (UnsafeMutableRawPointer) -> Bool
     private typealias FnCopyToken = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>?
     private typealias FnObjFree = @convention(c) (UnsafeMutableRawPointer) -> Void
     private typealias FnSandboxConsume = @convention(c) (UnsafePointer<CChar>) -> Int64
     private typealias FnXpcStringCreate = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
+    private typealias FnXpcArrayEmpty = @convention(c) () -> UnsafeMutableRawPointer?
+    private typealias FnXpcArrayAppend = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
     private typealias FnXpcRelease = @convention(c) (UnsafeMutableRawPointer) -> Void
 
     private var handle: UnsafeMutableRawPointer?
@@ -44,10 +47,13 @@ final class ContainerBridge {
     private var fnErrErrno: FnErrGetErrno?
     private var fnGetId: FnObjGetId?
     private var fnGetPath: FnObjGetPath?
+    private var fnObjActivate: FnObjActivate?
     private var fnCopyToken: FnCopyToken?
     private var fnObjFree: FnObjFree?
     private var fnConsume: FnSandboxConsume?
     private var fnXpcString: FnXpcStringCreate?
+    private var fnXpcArrayEmpty: FnXpcArrayEmpty?
+    private var fnXpcArrayAppend: FnXpcArrayAppend?
     private var fnXpcRelease: FnXpcRelease?
 
     private var consumedHandles: [String: Int64] = [:]
@@ -72,12 +78,15 @@ final class ContainerBridge {
         fnErrErrno = load(handle, "container_error_get_posix_errno", FnErrGetErrno.self)
         fnGetId = load(handle, "container_object_get_identifier", FnObjGetId.self)
         fnGetPath = load(handle, "container_object_get_path", FnObjGetPath.self)
+        fnObjActivate = load(handle, "container_object_sandbox_extension_activate", FnObjActivate.self)
         fnCopyToken = load(handle, "container_copy_sandbox_token", FnCopyToken.self)
         fnObjFree = load(handle, "container_object_free", FnObjFree.self)
 
         let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
         fnConsume = load(rtldDefault, "sandbox_extension_consume", FnSandboxConsume.self)
         fnXpcString = load(rtldDefault, "xpc_string_create", FnXpcStringCreate.self)
+        fnXpcArrayEmpty = load(rtldDefault, "xpc_array_create_empty", FnXpcArrayEmpty.self)
+        fnXpcArrayAppend = load(rtldDefault, "xpc_array_append_value", FnXpcArrayAppend.self)
         fnXpcRelease = load(rtldDefault, "xpc_release", FnXpcRelease.self)
     }
 
@@ -109,75 +118,84 @@ final class ContainerBridge {
             )
         }
 
-        // Strategy 1: single_result with flags 0x800000000 (1 << 35)
+        // Strategy 1: single_result with xpc_array + flags 0x800000000
         if let query = fnCreate() {
             fnSetClass(query, 2)
-            if let xpcID = bundleID.withCString({ fnXpcString($0) }) {
-                fnSetIdentifiers(query, xpcID)
-                fnXpcRelease?(xpcID)
+            if let xpcStr = bundleID.withCString({ fnXpcString($0) }) {
+                if let arr = fnXpcArrayEmpty?(), let append = fnXpcArrayAppend {
+                    append(arr, xpcStr)
+                    fnSetIdentifiers(query, arr)
+                    fnXpcRelease?(arr)
+                } else {
+                    fnSetIdentifiers(query, xpcStr)
+                }
+                fnXpcRelease?(xpcStr)
             }
             fnSetFlags(query, 0x800000000)
 
             if let obj = fnGetSingle(query) {
-                let res = buildResult(bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                let res = buildResult(source: "S1", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
                 fnObjFree(obj)
                 fnQueryFree(query)
-                return res
-            }
-            let err1 = formatError(query)
-            fnQueryFree(query)
+                if res.path != nil { return res }
+            } else {
+                let err1 = formatError(query)
+                fnQueryFree(query)
 
-            // Strategy 2: iterate_results_sync across class 2 without identifier filter
-            if let fnIterate, let fnGetId, let q2 = fnCreate() {
-                fnSetClass(q2, 2)
-                var matched: ResolvedContainerInfo?
-                _ = fnIterate(q2) { obj in
-                    if let cidPtr = fnGetId(obj), String(cString: cidPtr) == bundleID {
-                        matched = self.buildResult(bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
-                        return false
+                // Strategy 2: iterate_results_sync across class 2
+                if let fnIterate, let fnGetId, let q2 = fnCreate() {
+                    fnSetClass(q2, 2)
+                    var matched: ResolvedContainerInfo?
+                    _ = fnIterate(q2) { obj in
+                        if let cidPtr = fnGetId(obj), String(cString: cidPtr) == bundleID {
+                            matched = self.buildResult(source: "S2", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                            return false
+                        }
+                        return true
                     }
-                    return true
+                    let err2 = formatError(q2)
+                    fnQueryFree(q2)
+                    if let matched {
+                        return matched
+                    }
+                    return ResolvedContainerInfo(
+                        bundleID: bundleID,
+                        path: nil,
+                        hasSandboxToken: false,
+                        statusText: "Từ chối: \(err1) | \(err2)",
+                        documentsItems: []
+                    )
                 }
-                let err2 = formatError(q2)
-                fnQueryFree(q2)
-                if let matched {
-                    return matched
-                }
+
                 return ResolvedContainerInfo(
                     bundleID: bundleID,
                     path: nil,
                     hasSandboxToken: false,
-                    statusText: "Từ chối: \(err1) | \(err2)",
+                    statusText: "Từ chối: \(err1)",
                     documentsItems: []
                 )
             }
-
-            return ResolvedContainerInfo(
-                bundleID: bundleID,
-                path: nil,
-                hasSandboxToken: false,
-                statusText: "Từ chối: \(err1)",
-                documentsItems: []
-            )
+            fnQueryFree(query)
         }
 
         return ResolvedContainerInfo(
             bundleID: bundleID,
             path: nil,
             hasSandboxToken: false,
-            statusText: "container_query_create thất bại",
+            statusText: "Không có đường dẫn container",
             documentsItems: []
         )
     }
 
     private func buildResult(
+        source: String,
         bundleID: String,
         obj: UnsafeMutableRawPointer,
         fnGetPath: FnObjGetPath,
         fnCopyToken: FnCopyToken,
         fnConsume: FnSandboxConsume
     ) -> ResolvedContainerInfo {
-        let path = fnGetPath(obj).map { String(cString: $0) }
+        let activated = fnObjActivate?(obj) ?? false
         var tokenConsumed = consumedHandles[bundleID] != nil
         if !tokenConsumed, let tokPtr = fnCopyToken(obj) {
             let h = fnConsume(tokPtr)
@@ -187,6 +205,7 @@ final class ContainerBridge {
                 tokenConsumed = true
             }
         }
+        let path = fnGetPath(obj).map { String(cString: $0) }
 
         var items: [String] = []
         if let path {
@@ -194,14 +213,14 @@ final class ContainerBridge {
             items = (try? FileManager.default.contentsOfDirectory(atPath: docs)) ?? []
         }
 
-        let status = (path != nil && tokenConsumed)
+        let status = (path != nil && (tokenConsumed || activated))
             ? "Đã mở quyền container"
-            : (path != nil ? "Có đường dẫn, thiếu token" : "Sandbox giới hạn")
+            : "\(source): path=\(path != nil) tok=\(tokenConsumed) act=\(activated)"
 
         return ResolvedContainerInfo(
             bundleID: bundleID,
             path: path,
-            hasSandboxToken: tokenConsumed,
+            hasSandboxToken: tokenConsumed || activated,
             statusText: status,
             documentsItems: items.sorted()
         )
