@@ -183,38 +183,100 @@ struct TargetsView: View {
         ("Free Fire MAX", "com.dts.freefiremax")
     ]
 
+    @State private var resolved: [String: ResolvedContainerInfo] = [:]
+    @State private var selectedInfo: ResolvedContainerInfo?
+
     var body: some View {
         NavigationStack {
             List {
                 Section("Ứng dụng mục tiêu") {
                     ForEach(knownTargets, id: \.1) { name, bundleID in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(name).font(.body.weight(.medium))
-                                Text(bundleID).font(.caption).foregroundStyle(.secondary)
+                        let info = resolved[bundleID]
+                        Button {
+                            let refreshed = ContainerBridge.shared.resolveContainer(bundleID: bundleID)
+                            resolved[bundleID] = refreshed
+                            selectedInfo = refreshed
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text(bundleID)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let p = info?.path {
+                                        Text(p)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Text(info?.statusText ?? "Chạm để kiểm tra")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        (info?.hasSandboxToken == true ? Color.cyan : Color.secondary).opacity(0.2),
+                                        in: Capsule()
+                                    )
                             }
-                            Spacer()
-                            Text(canOpenScheme(bundleID) ? "Đã nhận diện" : "Sandbox giới hạn")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.secondary.opacity(0.2), in: Capsule())
                         }
                     }
                 }
 
-                Section("Ghi chú quyền container") {
-                    Text("Trên iOS chưa jailbreak, app ký bằng chứng chỉ thường bị giới hạn trong sandbox riêng và không thể ghi trực tiếp sang container của ứng dụng khác nếu thiếu entitlement/cơ chế cấp sandbox token ở tầng hệ thống.")
+                Section("Cơ chế truy cập container") {
+                    Text("Sử dụng libsystem_containermanager.dylib (container_query_* + container_copy_sandbox_token + sandbox_extension_consume) với định danh com.apple.mobile.MobileHouseArrest.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Ứng dụng mục tiêu")
+            .onAppear {
+                for (_, bundleID) in knownTargets {
+                    resolved[bundleID] = ContainerBridge.shared.resolveContainer(bundleID: bundleID)
+                }
+            }
+            .refreshable {
+                for (_, bundleID) in knownTargets {
+                    resolved[bundleID] = ContainerBridge.shared.resolveContainer(bundleID: bundleID)
+                }
+            }
+            .sheet(item: $selectedInfo) { info in
+                NavigationStack {
+                    List {
+                        Section("Thông tin container") {
+                            LabeledContent("Bundle ID", value: info.bundleID)
+                            LabeledContent("Trạng thái", value: info.statusText)
+                            LabeledContent("Sandbox Token", value: info.hasSandboxToken ? "Đã kích hoạt" : "Không có")
+                            if let p = info.path {
+                                Text(p)
+                                    .font(.caption)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        Section("Thư mục Documents (\(info.documentsItems.count))") {
+                            if info.documentsItems.isEmpty {
+                                Text("Trống hoặc chưa có quyền đọc.")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ForEach(info.documentsItems, id: \.self) { item in
+                                    Text(item)
+                                        .font(.caption)
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Container")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Đóng") { selectedInfo = nil }
+                        }
+                    }
+                }
+            }
         }
-    }
-
-    private func canOpenScheme(_ bundleID: String) -> Bool {
-        FileManager.default.fileExists(atPath: "/var/containers/Data/Application") && !bundleID.isEmpty
     }
 }
 
