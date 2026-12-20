@@ -330,38 +330,29 @@ final class PatchLibraryStore: ObservableObject {
             try fm.createDirectory(at: pkgBackupDir, withIntermediateDirectories: true)
         }
 
+        // Route 1: Direct write via ContainerBridge (no PC required)
+        if let directCount = try? applyDirect(rules: project.rules, backupDir: pkgBackupDir) {
+            return directCount
+        }
+
+        // Route 2: Fallback to AirLift (RPPairing + HouseArrest/AFC)
+        let grouped = Dictionary(grouping: project.rules, by: \.bundleID)
         var manifest: [BackupManifestEntry] = []
-        var applied = 0
 
-        for rule in project.rules {
-            let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
-            guard let rootPath = info.path else {
-                throw NSError(domain: "PatchManager3105", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Không mở được container \(rule.bundleID): \(info.statusText)"
-                ])
+        for (bundleID, rules) in grouped {
+            let appliedRows = try AirLiftService.shared.applyRules(
+                bundleID: bundleID,
+                rules: rules,
+                backupDir: pkgBackupDir
+            )
+            for row in appliedRows {
+                manifest.append(BackupManifestEntry(
+                    ruleID: row.ruleID,
+                    bundleID: bundleID,
+                    relativePath: row.relativePath,
+                    originalExisted: row.originalExisted
+                ))
             }
-
-            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
-            let parentDir = targetURL.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parentDir.path) {
-                try? fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
-            }
-
-            let backupFile = pkgBackupDir.appendingPathComponent(rule.id)
-            let existed = fm.fileExists(atPath: targetURL.path)
-            if existed && !fm.fileExists(atPath: backupFile.path) {
-                try? fm.copyItem(at: targetURL, to: backupFile)
-            }
-
-            manifest.append(BackupManifestEntry(
-                ruleID: rule.id,
-                bundleID: rule.bundleID,
-                relativePath: rule.relativePath,
-                originalExisted: existed
-            ))
-
-            try writeDirect(data: rule.replacementData, to: targetURL)
-            applied += 1
         }
 
         let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
@@ -369,35 +360,44 @@ final class PatchLibraryStore: ObservableObject {
             let data = try JSONEncoder().encode(manifest)
             try data.write(to: manifestURL, options: .atomic)
         }
-        return applied
+        return manifest.count
     }
 
-    private func writeDirect(data: Data, to url: URL) throws {
-        do {
-            try data.write(to: url, options: [])
-        } catch {
-            let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-            guard fd >= 0 else {
-                let err = String(cString: strerror(errno))
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
-                    NSLocalizedDescriptionKey: "Không ghi được \(url.lastPathComponent): \(err) (errno=\(errno))"
-                ])
+    private func applyDirect(rules: [DecryptedPatchRule], backupDir: URL) throws -> Int {
+        var manifest: [BackupManifestEntry] = []
+        for rule in rules {
+            let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
+            guard let rootPath = info.path else {
+                throw NSError(domain: "PatchManager3105", code: 1)
             }
-            defer { close(fd) }
-            try data.withUnsafeBytes { buf in
-                guard let base = buf.baseAddress else { return }
-                var written = 0
-                while written < data.count {
-                    let n = Darwin.write(fd, base.advanced(by: written), data.count - written)
-                    if n <= 0 {
-                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [
-                            NSLocalizedDescriptionKey: "Ghi lỗi \(url.lastPathComponent): errno=\(errno)"
-                        ])
-                    }
-                    written += n
-                }
+            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
+            let parentDir = targetURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
             }
+
+            let backupFile = backupDir.appendingPathComponent(rule.id)
+            let existed = fm.fileExists(atPath: targetURL.path)
+            if existed && !fm.fileExists(atPath: backupFile.path) {
+                try fm.copyItem(at: targetURL, to: backupFile)
+            }
+
+            // Non-atomic direct write to avoid temp-file/rename sandbox restrictions
+            try rule.replacementData.write(to: targetURL, options: [])
+            manifest.append(BackupManifestEntry(
+                ruleID: rule.id,
+                bundleID: rule.bundleID,
+                relativePath: rule.relativePath,
+                originalExisted: existed
+            ))
         }
+
+        let manifestURL = backupDir.appendingPathComponent("manifest.json")
+        if !fm.fileExists(atPath: manifestURL.path) {
+            let data = try JSONEncoder().encode(manifest)
+            try data.write(to: manifestURL, options: .atomic)
+        }
+        return manifest.count
     }
 
     private func restore(package: PatchPackage) throws -> Int {
@@ -409,23 +409,46 @@ final class PatchLibraryStore: ObservableObject {
             return 0
         }
 
+        // Route 1: Direct restore via ContainerBridge (no PC required)
+        if let directCount = try? restoreDirect(manifest: manifest, backupDir: pkgBackupDir) {
+            try? fm.removeItem(at: pkgBackupDir)
+            return directCount
+        }
+
+        // Route 2: Fallback to AirLift
+        let grouped = Dictionary(grouping: manifest, by: \.bundleID)
+        var restored = 0
+        for (bundleID, entries) in grouped {
+            let rows = entries.map { ($0.ruleID, $0.relativePath, $0.originalExisted) }
+            restored += try AirLiftService.shared.restoreRules(
+                bundleID: bundleID,
+                entries: rows,
+                backupDir: pkgBackupDir
+            )
+        }
+        try? fm.removeItem(at: pkgBackupDir)
+        return restored
+    }
+
+    private func restoreDirect(manifest: [BackupManifestEntry], backupDir: URL) throws -> Int {
         var restored = 0
         for entry in manifest {
             let info = ContainerBridge.shared.resolveContainer(bundleID: entry.bundleID)
-            guard let rootPath = info.path else { continue }
+            guard let rootPath = info.path else {
+                throw NSError(domain: "PatchManager3105", code: 2)
+            }
             let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(entry.relativePath)
-            let backupFile = pkgBackupDir.appendingPathComponent(entry.ruleID)
+            let backupFile = backupDir.appendingPathComponent(entry.ruleID)
 
-            if entry.originalExisted, fm.fileExists(atPath: backupFile.path),
-               let orig = try? Data(contentsOf: backupFile) {
-                try writeDirect(data: orig, to: targetURL)
+            if entry.originalExisted, fm.fileExists(atPath: backupFile.path) {
+                let orig = try Data(contentsOf: backupFile)
+                try orig.write(to: targetURL, options: [])
                 restored += 1
             } else if !entry.originalExisted, fm.fileExists(atPath: targetURL.path) {
                 try fm.removeItem(at: targetURL)
                 restored += 1
             }
         }
-        try? fm.removeItem(at: pkgBackupDir)
         return restored
     }
 
