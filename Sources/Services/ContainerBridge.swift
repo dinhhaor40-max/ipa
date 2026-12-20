@@ -17,6 +17,7 @@ final class ContainerBridge {
     private typealias FnQuerySetClass = @convention(c) (UnsafeMutableRawPointer, UInt64) -> Void
     private typealias FnQuerySetIdentifiers = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
     private typealias FnQuerySetFlags = @convention(c) (UnsafeMutableRawPointer, UInt64) -> Void
+    private typealias FnQuerySetPart = @convention(c) (UnsafeMutableRawPointer, UInt64) -> Void
     private typealias FnQueryGetSingle = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
     private typealias FnQueryIterate = @convention(c) (UnsafeMutableRawPointer, @convention(block) (UnsafeMutableRawPointer) -> Bool) -> Bool
     private typealias FnQueryLastError = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
@@ -39,6 +40,7 @@ final class ContainerBridge {
     private var fnSetClass: FnQuerySetClass?
     private var fnSetIdentifiers: FnQuerySetIdentifiers?
     private var fnSetFlags: FnQuerySetFlags?
+    private var fnSetPart: FnQuerySetPart?
     private var fnGetSingle: FnQueryGetSingle?
     private var fnIterate: FnQueryIterate?
     private var fnLastError: FnQueryLastError?
@@ -70,6 +72,7 @@ final class ContainerBridge {
         fnSetClass = load(handle, "container_query_set_class", FnQuerySetClass.self)
         fnSetIdentifiers = load(handle, "container_query_set_identifiers", FnQuerySetIdentifiers.self)
         fnSetFlags = load(handle, "container_query_operation_set_flags", FnQuerySetFlags.self)
+        fnSetPart = load(handle, "container_query_operation_set_part", FnQuerySetPart.self)
         fnGetSingle = load(handle, "container_query_get_single_result", FnQueryGetSingle.self)
         fnIterate = load(handle, "container_query_iterate_results_sync", FnQueryIterate.self)
         fnLastError = load(handle, "container_query_get_last_error", FnQueryLastError.self)
@@ -118,20 +121,15 @@ final class ContainerBridge {
             )
         }
 
-        // Strategy 1: single_result with xpc_array + flags 0x800000000
+        // Strategy 1: exact 3105 sequence: xpc_string_create + flags(0x100000000) + set_part(0)
         if let query = fnCreate() {
             fnSetClass(query, 2)
             if let xpcStr = bundleID.withCString({ fnXpcString($0) }) {
-                if let arr = fnXpcArrayEmpty?(), let append = fnXpcArrayAppend {
-                    append(arr, xpcStr)
-                    fnSetIdentifiers(query, arr)
-                    fnXpcRelease?(arr)
-                } else {
-                    fnSetIdentifiers(query, xpcStr)
-                }
+                fnSetIdentifiers(query, xpcStr)
                 fnXpcRelease?(xpcStr)
             }
-            fnSetFlags(query, 0x800000000)
+            fnSetFlags(query, 0x100000000)
+            fnSetPart?(query, 0)
 
             if let obj = fnGetSingle(query) {
                 let res = buildResult(source: "S1", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
