@@ -24,14 +24,14 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Gói dữ liệu 3105</string>
+			<string>3105 Patch Package</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>com.local.3105.patch-package</string>
+				<string>com.yangjiii.3105.patch-package</string>
 			</array>
 		</dict>
 	</array>
@@ -43,9 +43,9 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Gói dữ liệu 3105</string>
+			<string>3105 Patch Package</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.local.3105.patch-package</string>
+			<string>com.yangjiii.3105.patch-package</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -53,7 +53,7 @@
 					<string>3105</string>
 				</array>
 				<key>public.mime-type</key>
-				<string>application/x-3105-patch</string>
+			<string>application/x-3105-patch</string>
 			</dict>
 		</dict>
 	</array>
