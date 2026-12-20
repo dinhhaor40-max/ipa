@@ -138,33 +138,16 @@ final class ContainerBridge {
                 fnObjFree(obj)
                 fnQueryFree(query)
                 if res.path != nil { return res }
+                if let s2 = tryIterate(bundleID: bundleID, fnCreate: fnCreate, fnSetClass: fnSetClass, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume), s2.path != nil {
+                    return s2
+                }
+                return res
             } else {
                 let err1 = formatError(query)
                 fnQueryFree(query)
 
-                // Strategy 2: iterate_results_sync across class 2
-                if let fnIterate, let fnGetId, let q2 = fnCreate() {
-                    fnSetClass(q2, 2)
-                    var matched: ResolvedContainerInfo?
-                    _ = fnIterate(q2) { obj in
-                        if let cidPtr = fnGetId(obj), String(cString: cidPtr) == bundleID {
-                            matched = self.buildResult(source: "S2", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
-                            return false
-                        }
-                        return true
-                    }
-                    let err2 = formatError(q2)
-                    fnQueryFree(q2)
-                    if let matched {
-                        return matched
-                    }
-                    return ResolvedContainerInfo(
-                        bundleID: bundleID,
-                        path: nil,
-                        hasSandboxToken: false,
-                        statusText: "Từ chối: \(err1) | \(err2)",
-                        documentsItems: []
-                    )
+                if let s2 = tryIterate(bundleID: bundleID, fnCreate: fnCreate, fnSetClass: fnSetClass, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume) {
+                    return s2
                 }
 
                 return ResolvedContainerInfo(
@@ -175,7 +158,6 @@ final class ContainerBridge {
                     documentsItems: []
                 )
             }
-            fnQueryFree(query)
         }
 
         return ResolvedContainerInfo(
@@ -185,6 +167,28 @@ final class ContainerBridge {
             statusText: "Không có đường dẫn container",
             documentsItems: []
         )
+    }
+
+    private func tryIterate(
+        bundleID: String,
+        fnCreate: FnQueryCreate,
+        fnSetClass: FnQuerySetClass,
+        fnGetPath: FnObjGetPath,
+        fnCopyToken: FnCopyToken,
+        fnConsume: FnSandboxConsume
+    ) -> ResolvedContainerInfo? {
+        guard let fnIterate, let fnGetId, let fnQueryFree, let q2 = fnCreate() else { return nil }
+        defer { fnQueryFree(q2) }
+        fnSetClass(q2, 2)
+        var matched: ResolvedContainerInfo?
+        _ = fnIterate(q2) { obj in
+            if let cidPtr = fnGetId(obj), String(cString: cidPtr) == bundleID {
+                matched = self.buildResult(source: "S2", bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                return false
+            }
+            return true
+        }
+        return matched
     }
 
     private func buildResult(
