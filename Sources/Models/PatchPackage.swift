@@ -329,38 +329,7 @@ final class PatchLibraryStore: ObservableObject {
         if !fm.fileExists(atPath: pkgBackupDir.path) {
             try fm.createDirectory(at: pkgBackupDir, withIntermediateDirectories: true)
         }
-
-        // Route 1: Direct write via ContainerBridge (no PC required)
-        if let directCount = try? applyDirect(rules: project.rules, backupDir: pkgBackupDir) {
-            return directCount
-        }
-
-        // Route 2: Fallback to AirLift (RPPairing + HouseArrest/AFC)
-        let grouped = Dictionary(grouping: project.rules, by: \.bundleID)
-        var manifest: [BackupManifestEntry] = []
-
-        for (bundleID, rules) in grouped {
-            let appliedRows = try AirLiftService.shared.applyRules(
-                bundleID: bundleID,
-                rules: rules,
-                backupDir: pkgBackupDir
-            )
-            for row in appliedRows {
-                manifest.append(BackupManifestEntry(
-                    ruleID: row.ruleID,
-                    bundleID: bundleID,
-                    relativePath: row.relativePath,
-                    originalExisted: row.originalExisted
-                ))
-            }
-        }
-
-        let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
-        if !fm.fileExists(atPath: manifestURL.path) {
-            let data = try JSONEncoder().encode(manifest)
-            try data.write(to: manifestURL, options: .atomic)
-        }
-        return manifest.count
+        return try applyDirect(rules: project.rules, backupDir: pkgBackupDir)
     }
 
     private func applyDirect(rules: [DecryptedPatchRule], backupDir: URL) throws -> Int {
@@ -368,7 +337,9 @@ final class PatchLibraryStore: ObservableObject {
         for rule in rules {
             let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
             guard let rootPath = info.path else {
-                throw NSError(domain: "PatchManager3105", code: 1)
+                throw NSError(domain: "PatchManager3105", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Không mở được container \(rule.bundleID): \(info.statusText)"
+                ])
             }
             let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
             let parentDir = targetURL.deletingLastPathComponent()
@@ -409,25 +380,9 @@ final class PatchLibraryStore: ObservableObject {
             return 0
         }
 
-        // Route 1: Direct restore via ContainerBridge (no PC required)
-        if let directCount = try? restoreDirect(manifest: manifest, backupDir: pkgBackupDir) {
-            try? fm.removeItem(at: pkgBackupDir)
-            return directCount
-        }
-
-        // Route 2: Fallback to AirLift
-        let grouped = Dictionary(grouping: manifest, by: \.bundleID)
-        var restored = 0
-        for (bundleID, entries) in grouped {
-            let rows = entries.map { ($0.ruleID, $0.relativePath, $0.originalExisted) }
-            restored += try AirLiftService.shared.restoreRules(
-                bundleID: bundleID,
-                entries: rows,
-                backupDir: pkgBackupDir
-            )
-        }
+        let count = try restoreDirect(manifest: manifest, backupDir: pkgBackupDir)
         try? fm.removeItem(at: pkgBackupDir)
-        return restored
+        return count
     }
 
     private func restoreDirect(manifest: [BackupManifestEntry], backupDir: URL) throws -> Int {
