@@ -18,7 +18,12 @@ final class ContainerBridge {
     private typealias FnQuerySetIdentifiers = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Void
     private typealias FnQuerySetFlags = @convention(c) (UnsafeMutableRawPointer, UInt64) -> Void
     private typealias FnQueryGetSingle = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
+    private typealias FnQueryIterate = @convention(c) (UnsafeMutableRawPointer, @convention(block) (UnsafeMutableRawPointer) -> Bool) -> Bool
+    private typealias FnQueryLastError = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
     private typealias FnQueryFree = @convention(c) (UnsafeMutableRawPointer) -> Void
+    private typealias FnErrGetMsg = @convention(c) (UnsafeMutableRawPointer) -> UnsafePointer<CChar>?
+    private typealias FnErrGetErrno = @convention(c) (UnsafeMutableRawPointer) -> Int32
+    private typealias FnObjGetId = @convention(c) (UnsafeMutableRawPointer) -> UnsafePointer<CChar>?
     private typealias FnObjGetPath = @convention(c) (UnsafeMutableRawPointer) -> UnsafePointer<CChar>?
     private typealias FnCopyToken = @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutablePointer<CChar>?
     private typealias FnObjFree = @convention(c) (UnsafeMutableRawPointer) -> Void
@@ -32,7 +37,12 @@ final class ContainerBridge {
     private var fnSetIdentifiers: FnQuerySetIdentifiers?
     private var fnSetFlags: FnQuerySetFlags?
     private var fnGetSingle: FnQueryGetSingle?
+    private var fnIterate: FnQueryIterate?
+    private var fnLastError: FnQueryLastError?
     private var fnQueryFree: FnQueryFree?
+    private var fnErrMsg: FnErrGetMsg?
+    private var fnErrErrno: FnErrGetErrno?
+    private var fnGetId: FnObjGetId?
     private var fnGetPath: FnObjGetPath?
     private var fnCopyToken: FnCopyToken?
     private var fnObjFree: FnObjFree?
@@ -55,7 +65,12 @@ final class ContainerBridge {
         fnSetIdentifiers = load(handle, "container_query_set_identifiers", FnQuerySetIdentifiers.self)
         fnSetFlags = load(handle, "container_query_operation_set_flags", FnQuerySetFlags.self)
         fnGetSingle = load(handle, "container_query_get_single_result", FnQueryGetSingle.self)
+        fnIterate = load(handle, "container_query_iterate_results_sync", FnQueryIterate.self)
+        fnLastError = load(handle, "container_query_get_last_error", FnQueryLastError.self)
         fnQueryFree = load(handle, "container_query_free", FnQueryFree.self)
+        fnErrMsg = load(handle, "container_error_get_message", FnErrGetMsg.self)
+        fnErrErrno = load(handle, "container_error_get_posix_errno", FnErrGetErrno.self)
+        fnGetId = load(handle, "container_object_get_identifier", FnObjGetId.self)
         fnGetPath = load(handle, "container_object_get_path", FnObjGetPath.self)
         fnCopyToken = load(handle, "container_copy_sandbox_token", FnCopyToken.self)
         fnObjFree = load(handle, "container_object_free", FnObjFree.self)
@@ -71,6 +86,16 @@ final class ContainerBridge {
         return unsafeBitCast(sym, to: type)
     }
 
+    private func formatError(_ query: UnsafeMutableRawPointer) -> String {
+        let selfID = Bundle.main.bundleIdentifier ?? "nil"
+        guard let err = fnLastError?(query) else {
+            return "id=\(selfID) · no_error"
+        }
+        let code = fnErrErrno?(err) ?? -1
+        let msg = fnErrMsg?(err).map { String(cString: $0) } ?? "unknown"
+        return "id=\(selfID) · posix=\(code) (\(msg))"
+    }
+
     func resolveContainer(bundleID: String) -> ResolvedContainerInfo {
         guard let fnCreate, let fnSetClass, let fnSetIdentifiers, let fnSetFlags,
               let fnGetSingle, let fnQueryFree, let fnGetPath, let fnCopyToken,
@@ -84,36 +109,74 @@ final class ContainerBridge {
             )
         }
 
-        guard let query = fnCreate() else {
+        // Strategy 1: single_result with flags 0x800000000 (1 << 35)
+        if let query = fnCreate() {
+            fnSetClass(query, 2)
+            if let xpcID = bundleID.withCString({ fnXpcString($0) }) {
+                fnSetIdentifiers(query, xpcID)
+                fnXpcRelease?(xpcID)
+            }
+            fnSetFlags(query, 0x800000000)
+
+            if let obj = fnGetSingle(query) {
+                let res = buildResult(bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                fnObjFree(obj)
+                fnQueryFree(query)
+                return res
+            }
+            let err1 = formatError(query)
+            fnQueryFree(query)
+
+            // Strategy 2: iterate_results_sync across class 2 without identifier filter
+            if let fnIterate, let fnGetId, let q2 = fnCreate() {
+                fnSetClass(q2, 2)
+                var matched: ResolvedContainerInfo?
+                _ = fnIterate(q2) { obj in
+                    if let cidPtr = fnGetId(obj), String(cString: cidPtr) == bundleID {
+                        matched = self.buildResult(bundleID: bundleID, obj: obj, fnGetPath: fnGetPath, fnCopyToken: fnCopyToken, fnConsume: fnConsume)
+                        return false
+                    }
+                    return true
+                }
+                let err2 = formatError(q2)
+                fnQueryFree(q2)
+                if let matched {
+                    return matched
+                }
+                return ResolvedContainerInfo(
+                    bundleID: bundleID,
+                    path: nil,
+                    hasSandboxToken: false,
+                    statusText: "Từ chối: \(err1) | \(err2)",
+                    documentsItems: []
+                )
+            }
+
             return ResolvedContainerInfo(
                 bundleID: bundleID,
                 path: nil,
                 hasSandboxToken: false,
-                statusText: "container_query_create thất bại",
+                statusText: "Từ chối: \(err1)",
                 documentsItems: []
             )
         }
-        defer { fnQueryFree(query) }
 
-        // Class 2 = Application Data container
-        fnSetClass(query, 2)
-        if let xpcID = bundleID.withCString({ fnXpcString($0) }) {
-            fnSetIdentifiers(query, xpcID)
-            fnXpcRelease?(xpcID)
-        }
-        fnSetFlags(query, 3)
+        return ResolvedContainerInfo(
+            bundleID: bundleID,
+            path: nil,
+            hasSandboxToken: false,
+            statusText: "container_query_create thất bại",
+            documentsItems: []
+        )
+    }
 
-        guard let obj = fnGetSingle(query) else {
-            return ResolvedContainerInfo(
-                bundleID: bundleID,
-                path: nil,
-                hasSandboxToken: false,
-                statusText: "Không truy vấn được container (từ chối quyền)",
-                documentsItems: []
-            )
-        }
-        defer { fnObjFree(obj) }
-
+    private func buildResult(
+        bundleID: String,
+        obj: UnsafeMutableRawPointer,
+        fnGetPath: FnObjGetPath,
+        fnCopyToken: FnCopyToken,
+        fnConsume: FnSandboxConsume
+    ) -> ResolvedContainerInfo {
         let path = fnGetPath(obj).map { String(cString: $0) }
         var tokenConsumed = consumedHandles[bundleID] != nil
         if !tokenConsumed, let tokPtr = fnCopyToken(obj) {
