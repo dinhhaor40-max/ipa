@@ -1,39 +1,65 @@
 import Foundation
 import CryptoKit
 
-/// Represents a parsed `.3105` patch package (`3105PATCH\0` + binary plist).
+struct DecryptedPatchRule: Identifiable, Hashable {
+    let id: String
+    let operation: String
+    let containerKind: String
+    let bundleID: String
+    let relativePath: String
+    let replacementFilename: String
+    let replacementData: Data
+}
+
+struct DecryptedPatchProject {
+    let id: String
+    let name: String
+    let author: String
+    let bundleIdentifiers: [String]
+    let rules: [DecryptedPatchRule]
+}
+
 struct PatchPackage: Identifiable, Hashable {
     let id: UUID
     let fileURL: URL
     let fileName: String
+    let displayName: String
+    let author: String
+    let targetBundleIDs: [String]
+    let ruleCount: Int
     let fileSize: Int64
     let schemaVersion: Int
     let packageID: String
     let isPasswordProtected: Bool
     let publicContentKey: Data
     let keyFingerprint: Data
-    let encryptedPayloadSize: Int
+    let encryptedPayload: Data
     var isEnabled: Bool
 
     var shortFingerprint: String {
         keyFingerprint.prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
-
-    var shortPackageID: String {
-        String(packageID.prefix(8))
     }
 }
 
 enum PatchParseError: LocalizedError {
     case invalidMagic
     case invalidPlist
+    case passwordProtectedUnsupported
+    case missingPublicKey
+    case invalidInnerPlist
 
     var errorDescription: String? {
         switch self {
         case .invalidMagic:
             return "File không đúng định dạng 3105PATCH."
         case .invalidPlist:
-            return "Không thể giải mã cấu trúc binary plist bên trong gói."
+            return "Không thể giải mã cấu trúc binary plist."
+        case .passwordProtectedUnsupported:
+            return "Gói có mật khẩu chưa được hỗ trợ."
+        case .missingPublicKey:
+            return "Thiếu publicContentKey trong gói."
+        case .invalidInnerPlist:
+            return "Dữ liệu project sau giải mã không hợp lệ."
         }
     }
 }
@@ -67,20 +93,118 @@ enum PatchParser {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let fileSize = (attrs?[.size] as? NSNumber)?.int64Value ?? Int64(data.count)
 
+        var displayName = url.deletingPathExtension().lastPathComponent
+        var author = "Unknown"
+        var bundleIDs: [String] = []
+        var ruleCount = 0
+
+        if !isProtected, pubKey.count == 32, !payload.isEmpty,
+           let proj = try? decryptProject(
+               schemaVersion: schemaVersion,
+               packageID: packageID,
+               publicContentKey: pubKey,
+               encryptedPayload: payload
+           ) {
+            if !proj.name.isEmpty { displayName = proj.name }
+            if !proj.author.isEmpty { author = proj.author }
+            bundleIDs = proj.bundleIdentifiers
+            ruleCount = proj.rules.count
+        }
+
         return PatchPackage(
             id: UUID(uuidString: packageID) ?? UUID(),
             fileURL: url,
             fileName: url.deletingPathExtension().lastPathComponent,
+            displayName: displayName,
+            author: author,
+            targetBundleIDs: bundleIDs,
+            ruleCount: ruleCount,
             fileSize: fileSize,
             schemaVersion: schemaVersion,
             packageID: packageID,
             isPasswordProtected: isProtected,
             publicContentKey: pubKey,
             keyFingerprint: fingerprint,
-            encryptedPayloadSize: payload.count,
+            encryptedPayload: payload,
             isEnabled: isEnabled
         )
     }
+
+    static func decryptProject(
+        schemaVersion: Int,
+        packageID: String,
+        publicContentKey: Data,
+        encryptedPayload: Data
+    ) throws -> DecryptedPatchProject {
+        guard publicContentKey.count == 32 else {
+            throw PatchParseError.missingPublicKey
+        }
+        let aad = Data("3105PATCH/v\(schemaVersion)/payload/\(packageID)".utf8)
+        let sealedBox = try AES.GCM.SealedBox(combined: encryptedPayload)
+        let key = SymmetricKey(data: publicContentKey)
+        let plaintext = try AES.GCM.open(sealedBox, using: key, authenticating: aad)
+
+        var format = PropertyListSerialization.PropertyListFormat.binary
+        guard let inner = try PropertyListSerialization.propertyList(
+            from: plaintext,
+            options: [],
+            format: &format
+        ) as? [String: Any],
+        let proj = inner["project"] as? [String: Any] else {
+            throw PatchParseError.invalidInnerPlist
+        }
+
+        let projID = proj["id"] as? String ?? packageID
+        let name = proj["name"] as? String ?? ""
+        let author = proj["author"] as? String ?? ""
+        let bundleIdentifiers = proj["bundleIdentifiers"] as? [String] ?? []
+        let rawRules = proj["rules"] as? [[String: Any]] ?? []
+
+        let rules: [DecryptedPatchRule] = rawRules.compactMap { r in
+            guard let id = r["id"] as? String,
+                  let bundleID = r["bundleID"] as? String,
+                  let relPath = r["relativePath"] as? String,
+                  let repData = r["replacementData"] as? Data else {
+                return nil
+            }
+            return DecryptedPatchRule(
+                id: id,
+                operation: r["operation"] as? String ?? "replace",
+                containerKind: r["containerKind"] as? String ?? "application",
+                bundleID: bundleID,
+                relativePath: relPath,
+                replacementFilename: r["replacementFilename"] as? String ?? (relPath as NSString).lastPathComponent,
+                replacementData: repData
+            )
+        }
+
+        return DecryptedPatchProject(
+            id: projID,
+            name: name,
+            author: author,
+            bundleIdentifiers: bundleIdentifiers,
+            rules: rules
+        )
+    }
+
+    static func decrypt(package: PatchPackage) throws -> DecryptedPatchProject {
+        if package.isPasswordProtected {
+            throw PatchParseError.passwordProtectedUnsupported
+        }
+        return try decryptProject(
+            schemaVersion: package.schemaVersion,
+            packageID: package.packageID,
+            publicContentKey: package.publicContentKey,
+            encryptedPayload: package.encryptedPayload
+        )
+    }
+}
+
+private struct BackupManifestEntry: Codable {
+    let ruleID: String
+    let bundleID: String
+    let relativePath: String
+    let originalExisted: Bool
 }
 
 @MainActor
@@ -101,11 +225,21 @@ final class PatchLibraryStore: ObservableObject {
         return dir
     }
 
+    private var backupsDirectory: URL {
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Backups", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
     var filteredPackages: [PatchPackage] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return packages }
         return packages.filter {
             $0.fileName.localizedCaseInsensitiveContains(q) ||
+            $0.displayName.localizedCaseInsensitiveContains(q) ||
             $0.packageID.localizedCaseInsensitiveContains(q)
         }
     }
@@ -144,9 +278,9 @@ final class PatchLibraryStore: ObservableObject {
                 try fm.removeItem(at: destURL)
             }
             try fm.copyItem(at: sourceURL, to: destURL)
-            _ = try PatchParser.parse(url: destURL)
+            let pkg = try PatchParser.parse(url: destURL)
             reload()
-            statusMessage = "Đã nhập \(sourceURL.lastPathComponent)"
+            statusMessage = "Đã nhập \(pkg.displayName) (\(pkg.ruleCount) rule)"
         } catch {
             try? fm.removeItem(at: destURL)
             statusMessage = "Lỗi nhập file: \(error.localizedDescription)"
@@ -155,14 +289,114 @@ final class PatchLibraryStore: ObservableObject {
 
     func toggle(_ package: PatchPackage) {
         guard let idx = packages.firstIndex(where: { $0.id == package.id }) else { return }
-        packages[idx].isEnabled.toggle()
-        persistEnabledState()
+        if !packages[idx].isEnabled {
+            do {
+                let count = try apply(package: packages[idx])
+                packages[idx].isEnabled = true
+                persistEnabledState()
+                statusMessage = "Đã áp dụng \(packages[idx].displayName) (\(count) tệp)"
+            } catch {
+                statusMessage = "Áp dụng thất bại: \(error.localizedDescription)"
+            }
+        } else {
+            do {
+                let count = try restore(package: packages[idx])
+                packages[idx].isEnabled = false
+                persistEnabledState()
+                statusMessage = "Đã khôi phục gốc \(packages[idx].displayName) (\(count) tệp)"
+            } catch {
+                statusMessage = "Khôi phục thất bại: \(error.localizedDescription)"
+            }
+        }
     }
 
     func delete(_ package: PatchPackage) {
+        if package.isEnabled {
+            _ = try? restore(package: package)
+        }
         try? fm.removeItem(at: package.fileURL)
         reload()
         persistEnabledState()
+    }
+
+    private func apply(package: PatchPackage) throws -> Int {
+        let project = try PatchParser.decrypt(package: package)
+        let pkgBackupDir = backupsDirectory.appendingPathComponent(package.packageID, isDirectory: true)
+        if !fm.fileExists(atPath: pkgBackupDir.path) {
+            try fm.createDirectory(at: pkgBackupDir, withIntermediateDirectories: true)
+        }
+
+        var manifest: [BackupManifestEntry] = []
+        var applied = 0
+
+        for rule in project.rules {
+            let info = ContainerBridge.shared.resolveContainer(bundleID: rule.bundleID)
+            guard let rootPath = info.path else {
+                throw NSError(domain: "PatchManager3105", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Không mở được container \(rule.bundleID): \(info.statusText)"
+                ])
+            }
+
+            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(rule.relativePath)
+            let parentDir = targetURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+
+            let backupFile = pkgBackupDir.appendingPathComponent(rule.id)
+            let existed = fm.fileExists(atPath: targetURL.path)
+            if existed && !fm.fileExists(atPath: backupFile.path) {
+                try fm.copyItem(at: targetURL, to: backupFile)
+            }
+
+            manifest.append(BackupManifestEntry(
+                ruleID: rule.id,
+                bundleID: rule.bundleID,
+                relativePath: rule.relativePath,
+                originalExisted: existed
+            ))
+
+            try rule.replacementData.write(to: targetURL, options: .atomic)
+            applied += 1
+        }
+
+        let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
+        if !fm.fileExists(atPath: manifestURL.path) {
+            let data = try JSONEncoder().encode(manifest)
+            try data.write(to: manifestURL, options: .atomic)
+        }
+        return applied
+    }
+
+    private func restore(package: PatchPackage) throws -> Int {
+        let pkgBackupDir = backupsDirectory.appendingPathComponent(package.packageID, isDirectory: true)
+        let manifestURL = pkgBackupDir.appendingPathComponent("manifest.json")
+        guard fm.fileExists(atPath: manifestURL.path),
+              let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode([BackupManifestEntry].self, from: data) else {
+            return 0
+        }
+
+        var restored = 0
+        for entry in manifest {
+            let info = ContainerBridge.shared.resolveContainer(bundleID: entry.bundleID)
+            guard let rootPath = info.path else { continue }
+            let targetURL = URL(fileURLWithPath: rootPath).appendingPathComponent(entry.relativePath)
+            let backupFile = pkgBackupDir.appendingPathComponent(entry.ruleID)
+
+            if entry.originalExisted, fm.fileExists(atPath: backupFile.path) {
+                if fm.fileExists(atPath: targetURL.path) {
+                    try fm.removeItem(at: targetURL)
+                }
+                try fm.copyItem(at: backupFile, to: targetURL)
+                restored += 1
+            } else if !entry.originalExisted, fm.fileExists(atPath: targetURL.path) {
+                try fm.removeItem(at: targetURL)
+                restored += 1
+            }
+        }
+        try? fm.removeItem(at: pkgBackupDir)
+        return restored
     }
 
     func clearCache() -> String {
