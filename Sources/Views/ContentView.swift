@@ -152,7 +152,7 @@ private struct PackageRow: View {
 
 private struct PackageDetailSheet: View {
     let package: PatchPackage
-    @Environment(.dismiss) private var dismiss
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
