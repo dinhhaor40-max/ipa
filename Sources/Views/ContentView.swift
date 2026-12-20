@@ -55,11 +55,19 @@ struct LibraryView: View {
                 }
 
                 if store.filteredPackages.isEmpty {
-                    ContentUnavailableView(
-                        "Chưa có gói .3105",
-                        systemImage: "tray",
-                        description: Text("Bấm \"Nhập .3105\" hoặc chép file vào thư mục Documents/Patches qua Files/USB.")
-                    )
+                    VStack(spacing: 8) {
+                        Image(systemName: "tray")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Chưa có gói .3105")
+                            .font(.headline)
+                        Text("Bấm \"Nhập .3105\" hoặc chép file vào thư mục Documents/Patches qua Files/USB.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
                 } else {
                     Section("Danh sách gói") {
                         ForEach(store.filteredPackages) { pkg in
@@ -144,7 +152,7 @@ private struct PackageRow: View {
 
 private struct PackageDetailSheet: View {
     let package: PatchPackage
-    @Environment(\.dismiss) private var dismiss
+    @Environment(.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
