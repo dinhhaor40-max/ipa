@@ -131,9 +131,9 @@ private struct PackageRow: View {
                 .foregroundStyle(package.isEnabled ? .cyan : .secondary)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(package.fileName)
+                Text(package.displayName)
                     .font(.body.weight(.medium))
-                Text("v\(package.schemaVersion) · \(ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file)) · \(package.shortFingerprint)")
+                Text("\(package.author) · \(package.ruleCount) tệp · \(ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -153,23 +153,58 @@ private struct PackageRow: View {
 private struct PackageDetailSheet: View {
     let package: PatchPackage
     @Environment(\.dismiss) private var dismiss
+    @State private var project: DecryptedPatchProject?
+    @State private var decryptError: String?
 
     var body: some View {
         NavigationStack {
             List {
-                LabeledContent("Tên gói", value: package.fileName)
-                LabeledContent("Package ID", value: package.packageID)
-                LabeledContent("Schema Version", value: "\(package.schemaVersion)")
-                LabeledContent("Mật khẩu", value: package.isPasswordProtected ? "Có" : "Không")
-                LabeledContent("Kích thước tệp", value: ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))
-                LabeledContent("Payload mã hoá", value: ByteCountFormatter.string(fromByteCount: Int64(package.encryptedPayloadSize), countStyle: .file))
-                LabeledContent("Key Fingerprint", value: package.shortFingerprint)
-                LabeledContent("Đường dẫn", value: package.fileURL.lastPathComponent)
+                Section("Thông tin gói") {
+                    LabeledContent("Tên hiển thị", value: package.displayName)
+                    LabeledContent("Tác giả", value: package.author)
+                    LabeledContent("Package ID", value: package.packageID)
+                    LabeledContent("Schema Version", value: "\(package.schemaVersion)")
+                    LabeledContent("Mật khẩu", value: package.isPasswordProtected ? "Có" : "Không")
+                    LabeledContent("Kích thước tệp", value: ByteCountFormatter.string(fromByteCount: package.fileSize, countStyle: .file))
+                    LabeledContent("Key Fingerprint", value: package.shortFingerprint)
+                }
+
+                if let project {
+                    Section("Tệp sẽ áp dụng (\(project.rules.count))") {
+                        ForEach(project.rules) { rule in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(rule.replacementFilename)
+                                    .font(.subheadline.weight(.medium))
+                                Text("\(rule.bundleID) · \(rule.operation) · \(ByteCountFormatter.string(fromByteCount: Int64(rule.replacementData.count), countStyle: .file))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(rule.relativePath)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                } else if let decryptError {
+                    Section("Giải mã") {
+                        Text(decryptError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
             }
             .navigationTitle("Chi tiết gói")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Đóng") { dismiss() }
+                }
+            }
+            .onAppear {
+                do {
+                    project = try PatchParser.decrypt(package: package)
+                } catch {
+                    decryptError = error.localizedDescription
                 }
             }
         }
