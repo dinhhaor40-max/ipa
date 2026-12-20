@@ -53,7 +53,7 @@
 					<string>3105</string>
 				</array>
 				<key>public.mime-type</key>
-			<string>application/x-3105-patch</string>
+				<string>application/x-3105-patch</string>
 			</dict>
 		</dict>
 	</array>
@@ -61,6 +61,13 @@
 	<true/>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>PatchManager 3105 cần quyền mạng cục bộ để kết nối AirLift / RemotePairing.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_remotepairing-pairable-host._tcp</string>
+		<string>_3105airlift._tcp</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
